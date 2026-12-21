@@ -1,138 +1,101 @@
-import os
-import threading
-import telebot
-from telebot import types
-from flask import Flask
+import requests
+from telegram import Update
+from telegram.ext import ApplicationBuilder, ContextTypes, CommandHandler, MessageHandler, filters
 
-# توكن البوت
-TOKEN = (
-    "8205842206:AAFErhXrJyaX7t0AyCnNvZ3lpRGm_uAMuRg"
-)
-ADMIN_ID = 7156105543
-CHANNEL_USERNAME = "bsbsbsbnsnsu"
-PAYPAL_LINK = "https://www.paypal.com/paypalme/yourusername/10"
+# ================== الإعدادات الأساسية ==================
+TELEGRAM_BOT_TOKEN = "8003853568:AAE2Kv00TFSEL9Pfe_b7kYnLcXZYIyiOZSw"
+CHAT_ID = "ضع_هنا_الـID_الخاص_بك" # هذا لضمان أن البوت يعمل معك فقط أو للتأكد
+HUDSON_ROCK_API_KEY = "ضع_هنا_API_Key_من_Hudson_Rock"
 
-bot = telebot.TeleBot(TOKEN)
-bot.remove_webhook()
-app = Flask(__name__)
+SEARCH_URL = "https://api.hudsonrock.com/v5/text-search/identities"
 
-user_files = {}
+# متغير لتخزين اسم المستخدم الذي سيرسله المستخدم
+pending_username = {}
 
-# مسار الويب لبقاء الخدمة نشطة
-@app.route("/")
-def home():
-    return "Bot is running perfectly!"
+def send_to_telegram(bot, chat_id, message):
+    """دالة مساعدة لإرسال الرسائل"""
+    bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
 
-def check_subscription(user_id):
-    try:
-        member_status = bot.get_chat_member(
-            f"@{CHANNEL_USERNAME}", user_id
-        ).status
-        return member_status in ["member", "administrator", "creator"]
-    except telebot.apihelper.ApiTelegramException:
-        return False
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("👋 مرحباً! أنا بوت فحص حسابات روبلوكس.\n\n"
+                                   "أرسل لي اسم المستخدم الذي تريد معرفة تسريباته وسأقوم بفحصه فوراً.")
+    pending_username[update.effective_chat.id] = True
 
-def ask_for_subscription(chat_id):
-    markup = types.InlineKeyboardMarkup()
-    join_button = types.InlineKeyboardButton(
-        "📢 اشترك في القناة", url=f"https://t.me/{CHANNEL_USERNAME}"
-    )
-    markup.add(join_button)
-    bot.send_message(
-        chat_id,
-        f"📢 عليك الاشتراك في القناة @{CHANNEL_USERNAME} لاستخدام البوت.",
-        reply_markup=markup,
-    )
-
-@bot.message_handler(commands=["start"])
-def send_welcome(message):
-    user_id = message.from_user.id
-    if not check_subscription(user_id):
-        ask_for_subscription(message.chat.id)
+async def handle_username(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    
+    # التحقق مما إذا كان المستخدم قد ضغط "بدء" سابقاً
+    if not pending_username.get(chat_id):
+        await update.message.reply_text("⚠️ اكتب /start أولاً لبدء العملية.")
         return
 
-    markup = types.InlineKeyboardMarkup()
-    upload_button = types.InlineKeyboardButton(
-        "📤 رفع ملف", callback_data="upload"
-    )
-    download_button = types.InlineKeyboardButton(
-        "📥 تنزيل ملف", callback_data="download"
-    )
-    markup.add(upload_button, download_button)
+    target_user = update.message.text.strip()
+    
+    # حذف الحالة بعد استلام الاسم
+    del pending_username[chat_id]
 
-    bot.send_message(
-        message.chat.id,
-        "👋 مرحباً بك! اختر أحد الخيارات:",
-        reply_markup=markup,
-    )
-
-@bot.callback_query_handler(func=lambda call: call.data == "upload")
-def ask_to_upload_file(call):
-    bot.send_message(
-        call.message.chat.id, "🚀 يمكنك الآن رفع ملفاتك بسرعة!"
-    )
-    bot.send_message(
-        call.message.chat.id, "📄 من فضلك، أرسل الملف الذي تريد رفعه."
-    )
-
-@bot.message_handler(content_types=["document"])
-def handle_file(message):
-    user_id = message.from_user.id
-    user_files[user_id] = user_files.get(user_id, 0) + 1
-
-    if user_files[user_id] <= 3:
-        bot.send_message(
-            message.chat.id,
-            "✅ تم رفع الملف بنجاح! "
-            f"({user_files[user_id]}/3 ملفات مجانية).",
-        )
-        bot.send_document(ADMIN_ID, message.document.file_id)
-        bot.send_message(
-            ADMIN_ID,
-            f"👤 مستخدم جديد رفع ملف. المعرف: `{message.document.file_id}`",
-            parse_mode="Markdown",
-        )
+    await update.message.reply_text(f"🔍 جاري البحث عن تسريبات الحساب: <code>{target_user}</code> ... يرجى الانتظار.")
+    
+    # استدعاء دالة الفحص
+    result = await check_roblox_account(target_user)
+    
+    if result:
+        send_to_telegram(context.bot, chat_id, result)
     else:
-        bot.send_message(
-            message.chat.id,
-            "⚠️ لقد استخدمت 3 ملفات مجانية، يجب عليك الدفع لمتابعة الاستخدام.",
-        )
-        bot.send_message(
-            message.chat.id, f"💳 قم بالدفع عبر PayPal: {PAYPAL_LINK}"
-        )
-        bot.send_message(
-            message.chat.id,
-            "📩 بعد الدفع، تواصل مع الأدمن لتفعيل حسابك.",
-        )
+        send_to_telegram(context.bot, chat_id, f"❌ لم يتم العثور على بيانات أو حدث خطأ أثناء الاتصال بقاعدة البيانات للحساب: {target_user}")
 
-@bot.callback_query_handler(func=lambda call: call.data == "download")
-def ask_for_file_id(call):
-    bot.send_message(
-        call.message.chat.id,
-        "🔢 الرجاء إرسال معرف (ID) الملف الذي تريد تنزيله.",
-    )
+async def check_roblox_account(username):
+    """دالة الفحص من قاعدة البيانات"""
+    headers = {
+        "x-api-key": HUDSON_ROCK_API_KEY,
+        "Content-Type": "application/json"
+    }
+    
+    data = {
+        "identity_values": [username],
+        "identity_type": "username",
+        "platforms": ["roblox"]
+    }
 
-@bot.message_handler(content_types=["text"])
-def handle_file_request(message):
-    file_id = message.text.strip()
     try:
-        file_info = bot.get_file(file_id)
-        file_url = f"https://api.telegram.org/file/bot{TOKEN}/{file_info.file_path}"
-        bot.send_message(
-            message.chat.id, f"📥 رابط تنزيل الملف:\n{file_url}"
-        )
+        response = requests.post(SEARCH_URL, headers=headers, json=data)
+        
+        if response.status_code == 200:
+            result = response.json()
+            
+            if result.get("data"):
+                breaches = result["data"]
+                
+                msg = f"<b>🎮 نتيجة الفحص:</b>\n\n"
+                msg += f"👤 المستخدم: <code>{username}</code>\n"
+                msg += f"📂 عدد التسريبات: <code>{len(breaches)}</code>\n\n"
+                
+                for breach in breaches:
+                    breach_name = breach.get("breach_name", "غير معروف")
+                    breached_date = breach.get("breached_date", "غير محدد")
+                    password = breach.get("password", "لا توجد كلمة مرور مسربة")
+                    
+                    msg += f"🔹 <b>التسريب:</b> {breach_name}\n"
+                    msg += f"📅 التاريخ: {breached_date}\n"
+                    msg += f"🔑 كلمة المرور: <code>{password}</code>\n\n"
+                return msg
+            else:
+                return f"🚫 لم يتم العثور على تسريب للحساب: @{username}"
+        else:
+            return f"❌ خطأ في الاتصال بقاعدة البيانات: {response.status_code}"
+
     except Exception as e:
-        bot.send_message(
-            message.chat.id,
-            "❌ حدث خطأ! تأكد من صحة معرف الملف أو أنك تملك صلاحية الوصول.",
-        )
+        return f"❌ حدث خطأ أثناء البحث: {e}"
 
-# تشغيل البوت والسيرفر معاً
 if __name__ == "__main__":
-    # تشغيل البوت في خيط منفصل
-    bot_thread = threading.Thread(target=bot.infinity_polling)
-    bot_thread.start()
-
-    # تشغيل سيرفر Flask على المنفذ المخصص في Render
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
+    
+    # إضافة الأوامر
+    start_handler = CommandHandler('start', start)
+    message_handler = MessageHandler(filters.TEXT & (~filters.COMMAND), handle_username)
+    
+    app.add_handler(start_handler)
+    app.add_handler(message_handler)
+    
+    print("🤖 البوت جاهز للعمل... أرسل له /start للبدء!")
+    app.run_polling()
