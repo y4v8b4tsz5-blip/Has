@@ -1,18 +1,27 @@
 import os
+import threading
 import telebot
 from telebot import types
+from flask import Flask
 
-# ضع هنا توكن البوت الخاص بك
-TOKEN = "8205842206:AAFErhXrJyaX7t0AyCnNvZ3lpRGm_uAMuRg"
+# توكن البوت
+TOKEN = (
+    "8205842206:AAFErhXrJyaX7t0AyCnNvZ3lpRGm_uAMuRg"
+)
 ADMIN_ID = 7156105543
 CHANNEL_USERNAME = "bsbsbsbnsnsu"
 PAYPAL_LINK = "https://www.paypal.com/paypalme/yourusername/10"
 
 bot = telebot.TeleBot(TOKEN)
 bot.remove_webhook()
+app = Flask(__name__)
 
 user_files = {}
 
+# مسار الويب لبقاء الخدمة نشطة
+@app.route("/")
+def home():
+    return "Bot is running perfectly!"
 
 def check_subscription(user_id):
     try:
@@ -23,7 +32,6 @@ def check_subscription(user_id):
     except telebot.apihelper.ApiTelegramException:
         return False
 
-
 def ask_for_subscription(chat_id):
     markup = types.InlineKeyboardMarkup()
     join_button = types.InlineKeyboardButton(
@@ -32,11 +40,9 @@ def ask_for_subscription(chat_id):
     markup.add(join_button)
     bot.send_message(
         chat_id,
-        f"📢 عليك الاشتراك في القناة @{CHANNEL_USERNAME} لاستخدام"
-        " البوت.",
+        f"📢 عليك الاشتراك في القناة @{CHANNEL_USERNAME} لاستخدام البوت.",
         reply_markup=markup,
     )
-
 
 @bot.message_handler(commands=["start"])
 def send_welcome(message):
@@ -60,7 +66,6 @@ def send_welcome(message):
         reply_markup=markup,
     )
 
-
 @bot.callback_query_handler(func=lambda call: call.data == "upload")
 def ask_to_upload_file(call):
     bot.send_message(
@@ -69,7 +74,6 @@ def ask_to_upload_file(call):
     bot.send_message(
         call.message.chat.id, "📄 من فضلك، أرسل الملف الذي تريد رفعه."
     )
-
 
 @bot.message_handler(content_types=["document"])
 def handle_file(message):
@@ -82,19 +86,16 @@ def handle_file(message):
             "✅ تم رفع الملف بنجاح! "
             f"({user_files[user_id]}/3 ملفات مجانية).",
         )
-        # هنا يتم إرسال الملف للأدمن للرجوع إليه أو حفظه
         bot.send_document(ADMIN_ID, message.document.file_id)
         bot.send_message(
             ADMIN_ID,
-            f"👤 مستخدم جديد رفع ملف. المعرف:"
-            f" `{message.document.file_id}`",
+            f"👤 مستخدم جديد رفع ملف. المعرف: `{message.document.file_id}`",
             parse_mode="Markdown",
         )
     else:
         bot.send_message(
             message.chat.id,
-            "⚠️ لقد استخدمت 3 ملفات مجانية، يجب عليك الدفع لمتابعة"
-            " الاستخدام.",
+            "⚠️ لقد استخدمت 3 ملفات مجانية، يجب عليك الدفع لمتابعة الاستخدام.",
         )
         bot.send_message(
             message.chat.id, f"💳 قم بالدفع عبر PayPal: {PAYPAL_LINK}"
@@ -104,7 +105,6 @@ def handle_file(message):
             "📩 بعد الدفع، تواصل مع الأدمن لتفعيل حسابك.",
         )
 
-
 @bot.callback_query_handler(func=lambda call: call.data == "download")
 def ask_for_file_id(call):
     bot.send_message(
@@ -112,26 +112,27 @@ def ask_for_file_id(call):
         "🔢 الرجاء إرسال معرف (ID) الملف الذي تريد تنزيله.",
     )
 
-
 @bot.message_handler(content_types=["text"])
 def handle_file_request(message):
     file_id = message.text.strip()
     try:
         file_info = bot.get_file(file_id)
-        file_url = (
-            f"https://api.telegram.org/file/bot{TOKEN}/{file_info.file_path}"
-        )
+        file_url = f"https://api.telegram.org/file/bot{TOKEN}/{file_info.file_path}"
         bot.send_message(
             message.chat.id, f"📥 رابط تنزيل الملف:\n{file_url}"
         )
     except Exception as e:
         bot.send_message(
             message.chat.id,
-            "❌ حدث خطأ! تأكد من صحة معرف الملف أو أنك تملك صلاحية"
-            " الوصول.",
+            "❌ حدث خطأ! تأكد من صحة معرف الملف أو أنك تملك صلاحية الوصول.",
         )
 
-
+# تشغيل البوت والسيرفر معاً
 if __name__ == "__main__":
-    print("Bot is running...")
-    bot.infinity_polling()
+    # تشغيل البوت في خيط منفصل
+    bot_thread = threading.Thread(target=bot.infinity_polling)
+    bot_thread.start()
+
+    # تشغيل سيرفر Flask على المنفذ المخصص في Render
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
