@@ -1,3 +1,4 @@
+import os
 import telebot
 from google import genai
 
@@ -14,8 +15,7 @@ bot = telebot.TeleBot(TELEGRAM_TOKEN)
 def send_gemini_reply(message):
     try:
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=message.text
+            model="gemini-3.5-flash-lite", contents=message.text
         )
         bot.reply_to(message, response.text)
     except Exception as e:
