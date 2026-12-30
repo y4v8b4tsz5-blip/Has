@@ -18,4 +18,7 @@ def send_gemini_reply(message):
     except Exception as e:
         bot.reply_to(message, "حدث خطأ: " + str(e))
 
+# إزالة الـ webhook القديم قبل البدء
+bot.remove_webhook()
+
 bot.infinity_polling()
