@@ -3,7 +3,7 @@ import telebot
 from google import genai
 
 # توثيق البوت ومنصة الذكاء الاصطناعي
-TELEGRAM_TOKEN = "8369324636:AAFvj3X8c6E-ChfGPupI_dso5x0XpUNuVAo"
+TELEGRAM_TOKEN = "8369324636:AAFVj3X8c6E-ChfGPupl_dso5x0XpUNuvAo"
 GEMINI_API_KEY = "AQ.Ab8RN6IaY8fy7p1eKAdBi5YwlJP9CHdnBkW1gFZ4WRt5CGMLEQ"
 
 # تهيئة العميل والبوت
@@ -13,6 +13,8 @@ bot = telebot.TeleBot(TELEGRAM_TOKEN)
 
 # معالجة الرسائل النصية
 @bot.message_handler(func=lambda message: True)
+
+
 def send_gemini_reply(message):
   try:
     response = client.models.generate_content(
