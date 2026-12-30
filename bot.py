@@ -2,7 +2,7 @@ import telebot
 from google import genai
 
 TELEGRAM_TOKEN = "7077951327:AAEUHwUDYoDFYjAYuJOWjtnTwG_j-xWTNBg"
-GEMINI_API_KEY = "AQ.Ab8RN6JLLht91XuFYnPlK_uU3Jmt76PNIQxcbFHsgAt4gaPgpA"
+GEMINI_API_KEY = "AQ.Ab8RN6IaY8fy7p1eKAdBi5YwlJP9CHdnBkW1gFZ4WRt5CGMLEQ"
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
