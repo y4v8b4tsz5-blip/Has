@@ -1,11 +1,14 @@
 import logging
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yt_dlp
 from telebot import types
@@ -39,7 +42,7 @@ HELP = """📖 الأوامر
 /forget مسح ذاكرة المحادثة
 /subscribe الاشتراكات · /plan اشتراكك
 /coupon كود خصم · /paysupport مشكلة دفع · /report بلاغ
-أرسل رابط فيديو لتحميله"""
+أرسل رابط منشور لتحميل الفيديو أو الصور"""
 
 ADMIN_HELP = """
 
@@ -53,6 +56,16 @@ ADMIN_HELP = """
 MAX_VIDEO = 49 * 1024 * 1024
 DOWNLOAD_LIMITS = (10, 50)  # يوميًا: (مجاني، VIP)
 download_slots = threading.BoundedSemaphore(2)
+MAX_PHOTO = 10 * 1024 * 1024
+MAX_ITEMS = 10  # أقصى عدد صور من منشور واحد
+PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
+VIDEO_TYPES = {".mp4", ".mov", ".m4v"}
+AUDIO_TYPES = {".mp3", ".m4a"}
+# gallery-dl يُستخدم لهذه المواقع فقط: لا يُفتح به أي عنوان آخر
+SOCIAL_SITES = (
+    "x.com", "twitter.com", "instagram.com", "tiktok.com", "facebook.com", "pinterest.com", "pin.it",
+    "reddit.com", "redd.it", "tumblr.com", "bsky.app", "weibo.com",
+)
 
 
 def download_and_send_video(message):
@@ -70,6 +83,48 @@ def download_and_send_video(message):
         _download(message)
     finally:
         download_slots.release()
+
+
+def is_social(url):
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == site or host.endswith("." + site) for site in SOCIAL_SITES)
+
+
+def download_post(url, download_dir):
+    """صور ومقاطع منشور لا يستطيع yt-dlp تحميله (مثل تغريدة فيها صور فقط)."""
+    if not is_social(url):
+        return []
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "gallery_dl", "--config-ignore", "--directory", download_dir,
+             "--range", f"1-{MAX_ITEMS}", "--filesize-max", str(MAX_VIDEO),
+             # بدون الروابط المباشرة والعامة: منشور قد يشير إلى عنوان داخلي
+             "-o", "blacklist=directlink,generic", "--", url],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode:
+            log.warning("gallery-dl failed: %s", result.stderr[-1000:])
+    except subprocess.TimeoutExpired:
+        log.warning("gallery-dl timed out")
+    return sorted(
+        path for path in Path(download_dir).iterdir()
+        if path.suffix.lower() in PHOTO_TYPES | VIDEO_TYPES | {".gif"}
+    )[:MAX_ITEMS]
+
+
+def send_file(chat_id, path):
+    suffix, size = path.suffix.lower(), path.stat().st_size
+    with path.open("rb") as file:
+        if suffix in PHOTO_TYPES and size <= MAX_PHOTO:
+            bot.send_photo(chat_id, file)
+        elif suffix in AUDIO_TYPES:
+            bot.send_audio(chat_id, file)
+        elif suffix == ".gif":
+            bot.send_animation(chat_id, file)
+        elif suffix in PHOTO_TYPES:
+            bot.send_document(chat_id, file)
+        else:
+            bot.send_video(chat_id, file)
 
 
 def _download(message):
@@ -93,30 +148,44 @@ def _download(message):
             "no_warnings": True,
         }
 
+        url = url_match.group(0)
         try:
-            with yt_dlp.YoutubeDL(ydl_options) as ydl:
-                ydl.extract_info(url_match.group(0), download=True)
-                downloaded_files = [
-                    path
-                    for path in Path(download_dir).iterdir()
-                    if path.is_file()
-                ]
+            error = None
+            try:
+                with yt_dlp.YoutubeDL(ydl_options) as ydl:
+                    ydl.extract_info(url, download=True)
+            except Exception as failure:
+                error = failure
+                log.warning("yt-dlp failed: %s", failure)
 
-                if not downloaded_files:
+            files = [path for path in Path(download_dir).iterdir() if path.is_file()]
+            if error is None and files:
+                files = [max(files, key=lambda path: path.stat().st_size)]
+            # منشورات صور تيك توك يأخذ منها yt-dlp الصوت فقط
+            audio_only = bool(files) and files[0].suffix.lower() in AUDIO_TYPES
+            if error is not None or (audio_only and "tiktok.com" in url):
+                post_dir = os.path.join(download_dir, "post")
+                os.mkdir(post_dir)
+                files = download_post(url, post_dir)
+
+            if not files:
+                if error is None:
                     bot.reply_to(message, "تعذر تحميل المقطع، قد يكون أكبر من 49 ميجابايت.")
-                    return
+                else:
+                    bot.reply_to(message, "تعذر التحميل. تأكد أن المنشور عام وفيه فيديو أو صور؛ "
+                                          "بعض المواقع تمنع التحميل بدون تسجيل دخول.")
+                return
 
-                video_path = max(downloaded_files, key=lambda path: path.stat().st_size)
-                if video_path.stat().st_size > MAX_VIDEO:
-                    bot.reply_to(message, "المقطع أكبر من الحد المسموح بإرساله عبر تيليغرام.")
-                    return
+            if any(path.stat().st_size > MAX_VIDEO for path in files):
+                bot.reply_to(message, "المقطع أكبر من الحد المسموح بإرساله عبر تيليغرام.")
+                return
 
-                with video_path.open("rb") as video_file:
-                    bot.send_video(message.chat.id, video_file)
+            for path in files:
+                send_file(message.chat.id, path)
         except Exception:
             # لا نعرض نص الخطأ للمستخدم: قد يحتوي على التوكن
             log.exception("download failed")
-            bot.reply_to(message, "تعذر تحميل المقطع. المدعوم: يوتيوب وتيك توك وإنستغرام ومواقع الفيديو المعروفة.")
+            bot.reply_to(message, "تعذر التحميل، حاول مرة ثانية.")
 
 
 # --- القائمة التفاعلية ---
@@ -139,7 +208,7 @@ def plan_text(user_id):
 
 WELCOME = """أهلًا 👋
 1️⃣ اكتب سؤالك مباشرة وأجاوبك
-2️⃣ أرسل رابط فيديو وأحمّله لك
+2️⃣ أرسل رابط فيديو أو صورة وأحمّلها لك
 3️⃣ للمزيد من الحدود: 💎 الاشتراكات
 
 كل الأوامر: /help · مشكلة في الدفع: /paysupport"""
