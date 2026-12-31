@@ -1,25 +1,20 @@
 import logging
-import os
 import re
-import subprocess
-import sys
 import tempfile
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
-from urllib.parse import urlsplit
 
-import yt_dlp
 from telebot import types
 
 import admin
 import ai
+import discord_bot
 import games
-import snapchat
 import subs
 from core import OWNER_ID, argument, bot, db, is_group, log, protect_logs, send
 from db import today
+from media import AUDIO_TYPES, PHOTO_TYPES, SITES_TEXT, download_slots, fetch, is_social
 
 DAILY_HOUR_UTC = 15  # 6 مساءً بتوقيت السعودية
 
@@ -55,22 +50,8 @@ ADMIN_HELP = """
 
 
 MAX_VIDEO = 49 * 1024 * 1024
-DOWNLOAD_LIMITS = (10, 50)  # يوميًا: (مجاني، VIP)
-download_slots = threading.BoundedSemaphore(2)
 MAX_PHOTO = 10 * 1024 * 1024
-MAX_ITEMS = 10  # أقصى عدد صور من منشور واحد
-PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
-VIDEO_TYPES = {".mp4", ".mov", ".m4v"}
-AUDIO_TYPES = {".mp3", ".m4a"}
-# التحميل من مواقع التواصل فقط: لا يُفتح أي عنوان آخر
-SOCIAL_SITES = (
-    "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "x.com", "twitter.com", "facebook.com",
-    "fb.watch", "snapchat.com", "pinterest.com", "pin.it", "reddit.com", "redd.it", "linkedin.com",
-    "tumblr.com", "bsky.app", "weibo.com", "likee.video",
-)
-SITES_TEXT = "يوتيوب · تيك توك · إنستغرام · إكس · فيسبوك · سناب (Spotlight) · بنترست وغيرها"
-# محتوى cookies.txt (صيغة Netscape): يتجاوز فحص "لست روبوت" في يوتيوب
-YOUTUBE_COOKIES = os.getenv("YOUTUBE_COOKIES", "")
+DOWNLOAD_LIMITS = (10, 50)  # يوميًا: (مجاني، VIP)
 
 
 def download_and_send_video(message):
@@ -97,46 +78,6 @@ def download_and_send_video(message):
         download_slots.release()
 
 
-def is_social(url):
-    try:
-        host = (urlsplit(url).hostname or "").lower()
-    except ValueError:
-        return False
-    return any(host == site or host.endswith("." + site) for site in SOCIAL_SITES)
-
-
-def youtube_cookie_file(url, folder):
-    """ملف كوكز مؤقت لروابط يوتيوب فقط، أو None."""
-    host = urlsplit(url).hostname or ""
-    if not YOUTUBE_COOKIES or not host.endswith(("youtube.com", "youtu.be")):
-        return None
-    # الأسطر التالفة تطبعها yt-dlp في السجل، فنحذفها قبل الكتابة
-    lines = [line for line in YOUTUBE_COOKIES.splitlines() if line.count("\t") == 6]
-    path = Path(folder, "cookies.txt")
-    path.write_text("\n".join(["# Netscape HTTP Cookie File", *lines]) + "\n")
-    return str(path)
-
-
-def download_post(url, download_dir):
-    """صور ومقاطع منشور لا يستطيع yt-dlp تحميله (مثل تغريدة فيها صور فقط)."""
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "gallery_dl", "--config-ignore", "--directory", download_dir,
-             "--range", f"1-{MAX_ITEMS}", "--filesize-max", str(MAX_VIDEO),
-             # بدون الروابط المباشرة والعامة: منشور قد يشير إلى عنوان داخلي
-             "-o", "blacklist=directlink,generic", "--", url],
-            capture_output=True, text=True, timeout=120,
-        )
-        if result.returncode:
-            log.warning("gallery-dl failed: %s", result.stderr[-1000:])
-    except subprocess.TimeoutExpired:
-        log.warning("gallery-dl timed out")
-    return sorted(
-        path for path in Path(download_dir).iterdir()
-        if path.suffix.lower() in PHOTO_TYPES | VIDEO_TYPES | {".gif"}
-    )[:MAX_ITEMS]
-
-
 def send_file(chat_id, path):
     suffix, size = path.suffix.lower(), path.stat().st_size
     with path.open("rb") as file:
@@ -156,46 +97,8 @@ def _download(message):
     url = re.search(r"https?://\S+", message.text).group(0)
 
     with tempfile.TemporaryDirectory() as download_dir, tempfile.TemporaryDirectory() as secret_dir:
-        ydl_options = {
-            "outtmpl": os.path.join(download_dir, "%(title).80s-%(id)s.%(ext)s"),
-            "format": "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b",
-            "noplaylist": True,
-            # عميل web_embedded يتجاوز طلب "Sign in to confirm you're not a bot"
-            "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
-            # بدون المستخرج العام: يمنع استخدام البوت لفتح عناوين داخلية أو مجهولة
-            "allowed_extractors": ["default", "-generic"],
-            "max_filesize": MAX_VIDEO,
-            "noprogress": True,
-            "quiet": True,
-            "no_warnings": True,
-        }
-
         try:
-            error = None
-            try:
-                if snapchat.is_snapchat(url):
-                    url = snapchat.resolve(url)
-                cookies = youtube_cookie_file(url, secret_dir)
-                if cookies:
-                    ydl_options["cookiefile"] = cookies
-                with yt_dlp.YoutubeDL(ydl_options) as ydl:
-                    ydl.extract_info(url, download=True)
-            except Exception as failure:
-                error = failure
-                log.warning("yt-dlp failed: %s", failure)
-
-            files = [path for path in Path(download_dir).iterdir() if path.is_file()]
-            if error is None and files:
-                files = [max(files, key=lambda path: path.stat().st_size)]
-            # منشورات صور تيك توك يأخذ منها yt-dlp الصوت فقط
-            audio_only = bool(files) and files[0].suffix.lower() in AUDIO_TYPES
-            if error is not None or (audio_only and "tiktok.com" in url):
-                post_dir = os.path.join(download_dir, "post")
-                os.mkdir(post_dir)
-                if snapchat.is_snapchat(url):
-                    files = snapchat.download(url, post_dir, MAX_ITEMS, MAX_VIDEO)
-                else:
-                    files = download_post(url, post_dir)
+            files, error = fetch(url, download_dir, secret_dir, MAX_VIDEO)
 
             if not files:
                 if error is None:
@@ -394,6 +297,7 @@ def main():
         ("points", "نقاطي"), ("top", "المتصدرون"), ("plan", "اشتراكي"), ("settings", "الإعدادات"),
         ("report", "بلاغ"))])
     threading.Thread(target=scheduler, daemon=True).start()
+    discord_bot.start()
     # بدون pre_checkout_query لا يكتمل أي دفع
     bot.infinity_polling(allowed_updates=["message", "callback_query", "pre_checkout_query"])
 
