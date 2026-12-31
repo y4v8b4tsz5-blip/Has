@@ -3,7 +3,9 @@
 import io
 import os
 import time
+from urllib.parse import quote
 
+import requests
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
@@ -116,37 +118,95 @@ def write(message):
     _tool(message, instruction, argument(message), "مثال: /poem البحر  أو  /write إعلان لمقهى")
 
 
+# خدمة مجانية بدون مفتاح، تُستخدم عندما لا يتوفر Gemini
+FREE_IMAGE_URL = "https://image.pollinations.ai/prompt/"
+
+# النوع: (العرض، الارتفاع، وصف التصميم)
+DESIGNS = {
+    "شعار": (1024, 1024, "minimalist flat vector logo, centered, clean white background"),
+    "بوستر": (768, 1152, "professional poster design, bold composition, vivid colors"),
+    "غلاف": (1280, 720, "wide cover banner design, modern, space for a title"),
+    "ستوري": (720, 1280, "vertical social media story design, trendy, eye-catching"),
+    "بطاقة": (1152, 768, "elegant greeting card design, decorative, soft colors"),
+}
+
+
+class ImageBusy(Exception):
+    pass
+
+
+def _gemini_image(prompt):
+    response = client.models.generate_content(model=IMAGE_MODEL, contents=prompt)
+    return next((part.inline_data.data for part in response.parts or [] if part.inline_data), None)
+
+
+def _free_image(prompt, width, height):
+    response = requests.get(
+        FREE_IMAGE_URL + quote(prompt[:600], safe=""),
+        params={"width": width, "height": height, "nologo": "true", "private": "true", "safe": "true"},
+        timeout=90,
+    )
+    # الخدمة المجانية تسمح بصورة كل 45 ثانية تقريبًا
+    if response.status_code in (402, 429):
+        raise ImageBusy()
+    response.raise_for_status()
+    if not response.headers.get("content-type", "").startswith("image/"):
+        raise RuntimeError("free image service did not return an image")
+    return response.content
+
+
+def _english(prompt):
+    """النماذج المجانية تفهم الإنجليزية أفضل بكثير من العربية."""
+    try:
+        return generate(prompt, "Translate this image description to English. "
+                                "Reply with the translation only.") or prompt
+    except Exception:
+        log.warning("prompt translation failed", exc_info=True)
+        return prompt
+
+
+def _picture(message, prompt, width=1024, height=1024, style=""):
+    if not allowed(message, "image"):
+        return
+    try:
+        bot.send_chat_action(message.chat.id, "upload_photo")
+        data = None
+        try:
+            data = _gemini_image(f"{style}. {prompt}. Aspect {width}x{height}." if style else prompt)
+        except genai_errors.ClientError as error:
+            if error.code != 429:
+                raise
+            log.info("Gemini image quota unavailable, using the free service")
+        if data is None:
+            english = _english(prompt)
+            data = _free_image(f"{style}, {english}" if style else english, width, height)
+        bot.send_photo(message.chat.id, io.BytesIO(data), reply_to_message_id=message.message_id)
+    except ImageBusy:
+        send(message, "خدمة الصور المجانية مشغولة، جرّب بعد دقيقة.")
+        return
+    except Exception as error:
+        # رابط الطلب قد يظهر في نص الخطأ، فلا نعرضه للمستخدم
+        log.error("image failed: %s", type(error).__name__)
+        send(message, "تعذر توليد الصورة، حاول بعد قليل أو جرّب وصفًا آخر.")
+        return
+    db.count(message.from_user.id, "image")
+
+
 @bot.message_handler(commands=["image"])
 def image(message):
     prompt = argument(message)
     if not prompt:
         send(message, "مثال: /image قط يشرب القهوة في الصحراء")
         return
-    if not allowed(message, "image"):
+    _picture(message, prompt)
+
+
+@bot.message_handler(commands=["design"])
+def design(message):
+    kind, _, description = argument(message).partition(" ")
+    if kind not in DESIGNS or not description.strip():
+        send(message, "اكتب النوع ثم الوصف:\n/design شعار مقهى اسمه نخلة\n\n"
+                      f"الأنواع: {'، '.join(DESIGNS)}")
         return
-    try:
-        bot.send_chat_action(message.chat.id, "upload_photo")
-        response = client.models.generate_content(model=IMAGE_MODEL, contents=prompt)
-        data = next((part.inline_data.data for part in response.parts or [] if part.inline_data), None)
-        if data is None:
-            send(message, "لم يتم توليد صورة لهذا الوصف، جرّب وصفًا آخر.")
-            return
-        bot.send_photo(message.chat.id, io.BytesIO(data), reply_to_message_id=message.message_id)
-    except genai_errors.ClientError as error:
-        log.exception("image failed")
-        if error.code != 429:
-            send(message, "تعذر توليد الصورة، جرّب وصفًا آخر.")
-        elif "limit: 0" in str(error) and is_admin(message.from_user.id):
-            # الباقة المجانية لا تشمل أي حصة لنماذج الصور
-            send(message, "توليد الصور غير مشمول في الباقة المجانية لمفتاح Gemini. "
-                          "فعّل الفوترة: https://aistudio.google.com/api-keys")
-        elif "limit: 0" in str(error):
-            send(message, "توليد الصور غير متاح حاليًا.")
-        else:
-            send(message, "وصلنا حد Google للصور، جرّب لاحقًا.")
-        return
-    except Exception:
-        log.exception("image failed")
-        send(message, "تعذر توليد الصورة، حاول بعد قليل.")
-        return
-    db.count(message.from_user.id, "image")
+    width, height, style = DESIGNS[kind]
+    _picture(message, description.strip(), width, height, style)
