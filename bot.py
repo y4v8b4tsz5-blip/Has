@@ -16,6 +16,7 @@ from telebot import types
 import admin
 import ai
 import games
+import snapchat
 import subs
 from core import OWNER_ID, argument, bot, db, is_group, log, protect_logs, send
 from db import today
@@ -172,6 +173,8 @@ def _download(message):
         try:
             error = None
             try:
+                if snapchat.is_snapchat(url):
+                    url = snapchat.resolve(url)
                 cookies = youtube_cookie_file(url, secret_dir)
                 if cookies:
                     ydl_options["cookiefile"] = cookies
@@ -189,7 +192,10 @@ def _download(message):
             if error is not None or (audio_only and "tiktok.com" in url):
                 post_dir = os.path.join(download_dir, "post")
                 os.mkdir(post_dir)
-                files = download_post(url, post_dir)
+                if snapchat.is_snapchat(url):
+                    files = snapchat.download(url, post_dir, MAX_ITEMS, MAX_VIDEO)
+                else:
+                    files = download_post(url, post_dir)
 
             if not files:
                 if error is None:
