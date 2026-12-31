@@ -1,3 +1,3 @@
 pyTelegramBotAPI
 google-genai
-yt-dlp
+yt-dlp[default]
