@@ -42,7 +42,7 @@ HELP = """📖 الأوامر
 /forget مسح ذاكرة المحادثة
 /subscribe الاشتراكات · /plan اشتراكك
 /coupon كود خصم · /paysupport مشكلة دفع · /report بلاغ
-أرسل رابط منشور لتحميل الفيديو أو الصور"""
+📥 أرسل رابط من مواقع التواصل لتحميل الفيديو أو الصور"""
 
 ADMIN_HELP = """
 
@@ -61,18 +61,29 @@ MAX_ITEMS = 10  # أقصى عدد صور من منشور واحد
 PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_TYPES = {".mp4", ".mov", ".m4v"}
 AUDIO_TYPES = {".mp3", ".m4a"}
-# gallery-dl يُستخدم لهذه المواقع فقط: لا يُفتح به أي عنوان آخر
+# التحميل من مواقع التواصل فقط: لا يُفتح أي عنوان آخر
 SOCIAL_SITES = (
-    "x.com", "twitter.com", "instagram.com", "tiktok.com", "facebook.com", "pinterest.com", "pin.it",
-    "reddit.com", "redd.it", "tumblr.com", "bsky.app", "weibo.com",
+    "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "x.com", "twitter.com", "facebook.com",
+    "fb.watch", "snapchat.com", "pinterest.com", "pin.it", "reddit.com", "redd.it", "linkedin.com",
+    "tumblr.com", "bsky.app", "weibo.com", "likee.video",
 )
+SITES_TEXT = "يوتيوب · تيك توك · إنستغرام · إكس · فيسبوك · سناب (Spotlight) · بنترست وغيرها"
+# محتوى cookies.txt (صيغة Netscape): يتجاوز فحص "لست روبوت" في يوتيوب
+YOUTUBE_COOKIES = os.getenv("YOUTUBE_COOKIES", "")
 
 
 def download_and_send_video(message):
     user_id = message.from_user.id
+    url = re.search(r"https?://\S+", message.text)
+    if not url or not is_social(url.group(0)):
+        # الرابط المرفوض لا يُحسب من حد التحميل
+        if not is_group(message.chat):
+            bot.reply_to(message, f"🚫 أحمّل من مواقع التواصل فقط:\n{SITES_TEXT}")
+        return
     limit = DOWNLOAD_LIMITS[1 if ai.is_vip(user_id) else 0]
     if not admin.is_admin(user_id) and db.used(user_id, "video") >= limit:
-        bot.reply_to(message, "وصلت حدك اليومي للتحميل. يتجدد غدًا، أو اطلب VIP: /subscribe")
+        bot.reply_to(message, "وصلت حدك اليومي للتحميل. يتجدد غدًا، أو اشترك في VIP:",
+                     reply_markup=types.InlineKeyboardMarkup().add(subscribe_button()))
         return
     # تحميلان في وقت واحد حتى لا يتعطل باقي البوت
     if not download_slots.acquire(blocking=False):
@@ -86,14 +97,27 @@ def download_and_send_video(message):
 
 
 def is_social(url):
-    host = (urlsplit(url).hostname or "").lower()
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
     return any(host == site or host.endswith("." + site) for site in SOCIAL_SITES)
+
+
+def youtube_cookie_file(url, folder):
+    """ملف كوكز مؤقت لروابط يوتيوب فقط، أو None."""
+    host = urlsplit(url).hostname or ""
+    if not YOUTUBE_COOKIES or not host.endswith(("youtube.com", "youtu.be")):
+        return None
+    # الأسطر التالفة تطبعها yt-dlp في السجل، فنحذفها قبل الكتابة
+    lines = [line for line in YOUTUBE_COOKIES.splitlines() if line.count("\t") == 6]
+    path = Path(folder, "cookies.txt")
+    path.write_text("\n".join(["# Netscape HTTP Cookie File", *lines]) + "\n")
+    return str(path)
 
 
 def download_post(url, download_dir):
     """صور ومقاطع منشور لا يستطيع yt-dlp تحميله (مثل تغريدة فيها صور فقط)."""
-    if not is_social(url):
-        return []
     try:
         result = subprocess.run(
             [sys.executable, "-m", "gallery_dl", "--config-ignore", "--directory", download_dir,
@@ -128,12 +152,9 @@ def send_file(chat_id, path):
 
 
 def _download(message):
-    url_match = re.search(r"https?://\S+", message.text)
-    if not url_match:
-        bot.reply_to(message, "لم يتم العثور على رابط صالح.")
-        return
+    url = re.search(r"https?://\S+", message.text).group(0)
 
-    with tempfile.TemporaryDirectory() as download_dir:
+    with tempfile.TemporaryDirectory() as download_dir, tempfile.TemporaryDirectory() as secret_dir:
         ydl_options = {
             "outtmpl": os.path.join(download_dir, "%(title).80s-%(id)s.%(ext)s"),
             "format": "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b",
@@ -148,10 +169,12 @@ def _download(message):
             "no_warnings": True,
         }
 
-        url = url_match.group(0)
         try:
             error = None
             try:
+                cookies = youtube_cookie_file(url, secret_dir)
+                if cookies:
+                    ydl_options["cookiefile"] = cookies
                 with yt_dlp.YoutubeDL(ydl_options) as ydl:
                     ydl.extract_info(url, download=True)
             except Exception as failure:
@@ -189,12 +212,42 @@ def _download(message):
 
 
 # --- القائمة التفاعلية ---
+def button(label, key, style=None):
+    return types.InlineKeyboardButton(label, callback_data=f"menu:{key}", style=style)
+
+
+def subscribe_button():
+    return button("💎 اشترك بنجوم تيليجرام ⭐️", "subscribe", "success")
+
+
 def menu_markup():
-    markup = types.InlineKeyboardMarkup(row_width=2)
-    markup.add(*[types.InlineKeyboardButton(label, callback_data=f"menu:{key}") for key, label in (
-        ("subscribe", "💎 الاشتراكات"), ("ai", "🪄 الذكاء الاصطناعي"), ("games", "🎮 الألعاب"), ("points", "⭐️ نقاطي"),
-        ("plan", "👤 اشتراكي"), ("help", "📖 كل الأوامر"))])
+    markup = types.InlineKeyboardMarkup()
+    markup.row(button("📥 حمّل فيديو أو صورة", "download", "primary"))
+    markup.row(subscribe_button())
+    markup.row(button("🪄 الذكاء الاصطناعي", "ai"), button("🎮 الألعاب", "games"))
+    markup.row(button("👤 اشتراكي", "plan"), button("🏆 نقاطي", "points"))
+    markup.row(button("📖 شرح الأوامر", "help"))
     return markup
+
+
+def back_markup(key):
+    markup = types.InlineKeyboardMarkup()
+    if key in ("download", "ai", "plan"):
+        markup.row(subscribe_button())
+    markup.row(button("🔙 رجوع للقائمة", "home"))
+    return markup
+
+
+DOWNLOAD_GUIDE = f"""📥 تحميل الفيديو والصور
+
+1️⃣ افتح المقطع في التطبيق واضغط «مشاركة»
+2️⃣ اختر «نسخ الرابط»
+3️⃣ الصق الرابط هنا وأرسله
+
+🌐 {SITES_TEXT}
+🔒 المنشور لازم يكون عامًا، والحجم حتى 49 ميجابايت
+
+📊 يوميًا: {DOWNLOAD_LIMITS[0]} تحميلات مجانًا · {DOWNLOAD_LIMITS[1]} مع VIP 💎"""
 
 
 def plan_text(user_id):
@@ -206,12 +259,14 @@ def plan_text(user_id):
             f"رقمك (ID): {user_id}")
 
 
-WELCOME = """أهلًا 👋
-1️⃣ اكتب سؤالك مباشرة وأجاوبك
-2️⃣ أرسل رابط فيديو أو صورة وأحمّلها لك
-3️⃣ للمزيد من الحدود: 💎 الاشتراكات
+WELCOME = """أهلًا 👋 أنا بوتك الشامل
 
-كل الأوامر: /help · مشكلة في الدفع: /paysupport"""
+📥 أرسل رابط من يوتيوب أو تيك توك أو إنستغرام وأحمّله لك
+🪄 اكتب سؤالك مباشرة وأجاوبك
+💎 اشترك بنجوم تيليجرام ⭐️ لحدود أعلى
+
+اختر من الأزرار 👇
+مشكلة في الدفع: /paysupport"""
 
 
 @bot.message_handler(commands=["start", "menu"])
@@ -239,13 +294,20 @@ def menu_click(call):
     bot.answer_callback_query(call.id)
     key = call.data.split(":", 1)[1]
     texts = {
-        "ai": "اكتب أي رسالة، أو: /summarize /translate /fix /write /poem",
-        "games": "/riddle /daily /wheel /challenge /top",
-        "points": games.points_text(call.from_user.id),
-        "plan": plan_text(call.from_user.id),
-        "help": HELP,
+        "home": lambda: WELCOME,
+        "download": lambda: DOWNLOAD_GUIDE,
+        "ai": lambda: "🪄 الذكاء الاصطناعي\n\nاكتب أي رسالة للمحادثة، أو:\n"
+                      "📝 /summarize تلخيص\n🌍 /translate ترجمة\n✅ /fix تصحيح\n"
+                      "✍️ /write كتابة\n🌸 /poem قصيدة",
+        "games": lambda: "🎮 الألعاب\n\n🧩 /riddle لغز\n📅 /daily مسابقة اليوم\n🎡 /wheel عجلة الحظ\n"
+                         "⚔️ /challenge تحدي\n🏆 /top المتصدرون",
+        "points": lambda: games.points_text(call.from_user.id),
+        "plan": lambda: plan_text(call.from_user.id),
+        "help": lambda: HELP,
     }
-    bot.send_message(call.message.chat.id, texts[key])
+    bot.edit_message_text(
+        texts[key](), call.message.chat.id, call.message.message_id,
+        reply_markup=menu_markup() if key == "home" else back_markup(key))
 
 
 # --- الإعدادات المحفوظة ---
