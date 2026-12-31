@@ -25,8 +25,40 @@ if not TELEGRAM_TOKEN:
 if not GEMINI_API_KEY:
     raise RuntimeError("GEMINI_API_KEY environment variable is required")
 
+
+class Redact(logging.Formatter):
+    """يحذف المفاتيح من السجلات: روابط تيليغرام تحتوي على التوكن."""
+
+    def __init__(self, inner):
+        super().__init__()
+        self.inner = inner
+
+    def format(self, record):
+        text = self.inner.format(record)
+        for secret in (TELEGRAM_TOKEN, GEMINI_API_KEY):
+            if len(secret) > 8:
+                text = text.replace(secret, "***")
+        return text
+
+
+def protect_logs():
+    # مكتبة telebot لها معالج سجلات خاص بها
+    for handler in logging.getLogger().handlers + telebot.logger.handlers:
+        handler.setFormatter(Redact(handler.formatter or logging.Formatter()))
+    telebot.logger.propagate = False
+
+
+class Errors(telebot.ExceptionHandler):
+    """خطأ في رسالة واحدة يُسجَّل ولا يوقف استقبال بقية الرسائل."""
+
+    def handle(self, exception):
+        log.error("handler failed", exc_info=exception)
+        return True
+
+
 client = genai.Client(api_key=GEMINI_API_KEY)
-bot = telebot.TeleBot(TELEGRAM_TOKEN, use_class_middlewares=True, num_threads=8)
+bot = telebot.TeleBot(TELEGRAM_TOKEN, use_class_middlewares=True, num_threads=8,
+                      exception_handler=Errors())
 db = Database()
 
 SPAM_MESSAGES = 8

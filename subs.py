@@ -190,7 +190,7 @@ def paid(message):
     plan_id, _, code = parse_payload(payment.invoice_payload)
     plan = db.one("SELECT * FROM plans WHERE id = ?", plan_id)
     charge = payment.telegram_payment_charge_id
-    with db.lock:
+    with db.transaction():
         # رقم العملية فريد: لا يُفعَّل الدفع نفسه مرتين
         new = db.run(
             "INSERT OR IGNORE INTO payments (charge_id, user_id, plan, stars, days, coupon, ts) "
