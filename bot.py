@@ -23,6 +23,7 @@ HELP = """📖 الأوامر
 🪄 الذكاء الاصطناعي
 اكتب أي رسالة للمحادثة
 /image وصف — توليد صورة
+/design شعار وصف — تصميم (شعار، بوستر، غلاف، ستوري، بطاقة)
 /summarize — تلخيص
 /translate English: النص — ترجمة
 /fix — تصحيح الأخطاء
@@ -136,7 +137,7 @@ def menu_click(call):
     bot.answer_callback_query(call.id)
     key = call.data.split(":", 1)[1]
     texts = {
-        "ai": "اكتب أي رسالة، أو: /image /summarize /translate /fix /write /poem",
+        "ai": "اكتب أي رسالة، أو: /image /design /summarize /translate /fix /write /poem",
         "games": "/riddle /daily /wheel /challenge /top",
         "points": games.points_text(call.from_user.id),
         "plan": plan_text(call.from_user.id),
@@ -215,7 +216,7 @@ def main():
     # إزالة الويب هوك القديم وبدء الاستماع المباشر
     bot.remove_webhook()
     bot.set_my_commands([types.BotCommand(c, d) for c, d in (
-        ("menu", "القائمة"), ("help", "كل الأوامر"), ("image", "توليد صورة"), ("summarize", "تلخيص"),
+        ("menu", "القائمة"), ("help", "كل الأوامر"), ("image", "توليد صورة"), ("design", "تصميم"), ("summarize", "تلخيص"),
         ("translate", "ترجمة"), ("fix", "تصحيح الأخطاء"), ("write", "كتابة نص"), ("poem", "قصيدة"),
         ("riddle", "لغز"), ("daily", "مسابقة اليوم"), ("wheel", "عجلة الحظ"), ("challenge", "تحدي عضو"),
         ("points", "نقاطي"), ("top", "المتصدرون"), ("plan", "اشتراكي"), ("settings", "الإعدادات"),
