@@ -1,5 +1,6 @@
 """أوامر الذكاء الاصطناعي: المحادثة، الصور، التلخيص، الترجمة، التصحيح، الكتابة."""
 
+import base64
 import io
 import os
 import time
@@ -8,8 +9,10 @@ from urllib.parse import quote
 import requests
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
+from telebot import types
 
 from core import argument, bot, client, db, is_admin, log, send
+from design import compose
 
 TEXT_MODEL = os.getenv("TEXT_MODEL", "gemini-3.5-flash-lite")
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gemini-3.1-flash-image")
@@ -121,6 +124,13 @@ def write(message):
 # خدمة مجانية بدون مفتاح، تُستخدم عندما لا يتوفر Gemini
 FREE_IMAGE_URL = "https://image.pollinations.ai/prompt/"
 
+# بدون علامة مائية، ولها حصة يومية مجانية. تعمل عند إضافة المفتاحين
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+CLOUDFLARE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+
+CANVA_QUERIES = {"شعار": "logo", "بوستر": "poster", "غلاف": "banner", "ستوري": "instagram+story", "بطاقة": "card"}
+
 # النوع: (العرض، الارتفاع، وصف التصميم)
 DESIGNS = {
     "شعار": (1024, 1024, "minimalist flat vector logo, centered, clean white background"),
@@ -155,6 +165,19 @@ def _free_image(prompt, width, height):
     return response.content
 
 
+def _cloudflare_image(prompt):
+    response = requests.post(
+        f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/{CLOUDFLARE_MODEL}",
+        headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}"},
+        json={"prompt": prompt[:2000], "steps": 6},
+        timeout=90,
+    )
+    if response.status_code == 429:
+        raise ImageBusy()
+    response.raise_for_status()
+    return base64.b64decode(response.json()["result"]["image"])
+
+
 def _english(prompt):
     """النماذج المجانية تفهم الإنجليزية أفضل بكثير من العربية."""
     try:
@@ -165,24 +188,32 @@ def _english(prompt):
         return prompt
 
 
-def _picture(message, prompt, width=1024, height=1024, style=""):
+def _picture(message, prompt, width=1024, height=1024, style="", title="", markup=None):
     if not allowed(message, "image"):
         return
     try:
         bot.send_chat_action(message.chat.id, "upload_photo")
+        # العنوان نكتبه نحن لاحقًا، لأن النماذج تشوّه الكتابة
+        if title:
+            style = f"{style}, no text, no letters, empty space at the top"
         data = None
         try:
             data = _gemini_image(f"{style}. {prompt}. Aspect {width}x{height}." if style else prompt)
         except genai_errors.ClientError as error:
             if error.code != 429:
                 raise
-            log.info("Gemini image quota unavailable, using the free service")
+            log.info("Gemini image quota unavailable, using another service")
         if data is None:
             english = _english(prompt)
-            data = _free_image(f"{style}, {english}" if style else english, width, height)
-        bot.send_photo(message.chat.id, io.BytesIO(data), reply_to_message_id=message.message_id)
+            full = f"{style}, {english}" if style else english
+            if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
+                data = _cloudflare_image(full)
+            else:
+                data = _free_image(full, width, height)
+        bot.send_photo(message.chat.id, compose(data, width, height, title),
+                       reply_to_message_id=message.message_id, reply_markup=markup)
     except ImageBusy:
-        send(message, "خدمة الصور المجانية مشغولة، جرّب بعد دقيقة.")
+        send(message, "خدمة الصور المجانية مشغولة، جرّب لاحقًا.")
         return
     except Exception as error:
         # رابط الطلب قد يظهر في نص الخطأ، فلا نعرضه للمستخدم
@@ -203,10 +234,17 @@ def image(message):
 
 @bot.message_handler(commands=["design"])
 def design(message):
-    kind, _, description = argument(message).partition(" ")
-    if kind not in DESIGNS or not description.strip():
-        send(message, "اكتب النوع ثم الوصف:\n/design شعار مقهى اسمه نخلة\n\n"
+    kind, _, rest = argument(message).partition(" ")
+    title, bar, description = rest.partition("|")
+    if not bar:
+        title, description = "", rest
+    title, description = title.strip(), description.strip() or title.strip()
+    if kind not in DESIGNS or not description:
+        send(message, "اكتب النوع ثم العنوان | الوصف:\n/design بوستر مقهى نخلة | قهوة ونخيل وقت الغروب\n\n"
                       f"الأنواع: {'، '.join(DESIGNS)}")
         return
     width, height, style = DESIGNS[kind]
-    _picture(message, description.strip(), width, height, style)
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton(
+        "🎨 قوالب Canva", url=f"https://www.canva.com/templates/?query={CANVA_QUERIES[kind]}"))
+    _picture(message, description, width, height, style, title[:60], markup)
