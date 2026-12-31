@@ -35,7 +35,7 @@ class Redact(logging.Formatter):
 
     def format(self, record):
         text = self.inner.format(record)
-        for secret in (TELEGRAM_TOKEN, GEMINI_API_KEY):
+        for secret in (TELEGRAM_TOKEN, GEMINI_API_KEY, os.getenv("DISCORD_TOKEN", "")):
             if len(secret) > 8:
                 text = text.replace(secret, "***")
         return text
