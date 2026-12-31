@@ -32,6 +32,8 @@ def download_and_send_video(message):
             "outtmpl": os.path.join(download_dir, "%(title)s-%(id)s.%(ext)s"),
             "format": "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b",
             "noplaylist": True,
+            # عميل web_embedded يتجاوز طلب "Sign in to confirm you're not a bot"
+            "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
             "quiet": True,
             "no_warnings": True,
         }
