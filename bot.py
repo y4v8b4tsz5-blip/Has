@@ -14,7 +14,7 @@ import admin
 import ai
 import games
 import subs
-from core import OWNER_ID, argument, bot, db, is_group, log, send
+from core import OWNER_ID, argument, bot, db, is_group, log, protect_logs, send
 from db import today
 
 DAILY_HOUR_UTC = 15  # 6 مساءً بتوقيت السعودية
@@ -50,7 +50,29 @@ ADMIN_HELP = """
 للمالك: /panel · /addadmin · /deladmin · /admins · /backup"""
 
 
+MAX_VIDEO = 49 * 1024 * 1024
+DOWNLOAD_LIMITS = (10, 50)  # يوميًا: (مجاني، VIP)
+download_slots = threading.BoundedSemaphore(2)
+
+
 def download_and_send_video(message):
+    user_id = message.from_user.id
+    limit = DOWNLOAD_LIMITS[1 if ai.is_vip(user_id) else 0]
+    if not admin.is_admin(user_id) and db.used(user_id, "video") >= limit:
+        bot.reply_to(message, "وصلت حدك اليومي للتحميل. يتجدد غدًا، أو اطلب VIP: /subscribe")
+        return
+    # تحميلان في وقت واحد حتى لا يتعطل باقي البوت
+    if not download_slots.acquire(blocking=False):
+        bot.reply_to(message, "في تحميلات جارية الآن، أرسل الرابط بعد دقيقة.")
+        return
+    try:
+        db.count(user_id, "video")
+        _download(message)
+    finally:
+        download_slots.release()
+
+
+def _download(message):
     url_match = re.search(r"https?://\S+", message.text)
     if not url_match:
         bot.reply_to(message, "لم يتم العثور على رابط صالح.")
@@ -63,6 +85,10 @@ def download_and_send_video(message):
             "noplaylist": True,
             # عميل web_embedded يتجاوز طلب "Sign in to confirm you're not a bot"
             "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
+            # بدون المستخرج العام: يمنع استخدام البوت لفتح عناوين داخلية أو مجهولة
+            "allowed_extractors": ["default", "-generic"],
+            "max_filesize": MAX_VIDEO,
+            "noprogress": True,
             "quiet": True,
             "no_warnings": True,
         }
@@ -77,11 +103,11 @@ def download_and_send_video(message):
                 ]
 
                 if not downloaded_files:
-                    bot.reply_to(message, "تعذر العثور على المقطع بعد تحميله.")
+                    bot.reply_to(message, "تعذر تحميل المقطع، قد يكون أكبر من 49 ميجابايت.")
                     return
 
                 video_path = max(downloaded_files, key=lambda path: path.stat().st_size)
-                if video_path.stat().st_size > 49 * 1024 * 1024:
+                if video_path.stat().st_size > MAX_VIDEO:
                     bot.reply_to(message, "المقطع أكبر من الحد المسموح بإرساله عبر تيليغرام.")
                     return
 
@@ -90,7 +116,7 @@ def download_and_send_video(message):
         except Exception:
             # لا نعرض نص الخطأ للمستخدم: قد يحتوي على التوكن
             log.exception("download failed")
-            bot.reply_to(message, "تعذر تحميل المقطع.")
+            bot.reply_to(message, "تعذر تحميل المقطع. المدعوم: يوتيوب وتيك توك وإنستغرام ومواقع الفيديو المعروفة.")
 
 
 # --- القائمة التفاعلية ---
@@ -111,9 +137,17 @@ def plan_text(user_id):
             f"رقمك (ID): {user_id}")
 
 
+WELCOME = """أهلًا 👋
+1️⃣ اكتب سؤالك مباشرة وأجاوبك
+2️⃣ أرسل رابط فيديو وأحمّله لك
+3️⃣ للمزيد من الحدود: 💎 الاشتراكات
+
+كل الأوامر: /help · مشكلة في الدفع: /paysupport"""
+
+
 @bot.message_handler(commands=["start", "menu"])
 def start(message):
-    bot.send_message(message.chat.id, "أهلًا 👋 اختر من القائمة أو اكتب لي مباشرة.", reply_markup=menu_markup())
+    bot.send_message(message.chat.id, WELCOME, reply_markup=menu_markup())
 
 
 @bot.message_handler(commands=["help"])
@@ -211,6 +245,7 @@ def scheduler():
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    protect_logs()
     if not OWNER_ID:
         log.warning("OWNER_ID is not set: owner commands are disabled")
     # إزالة الويب هوك القديم وبدء الاستماع المباشر

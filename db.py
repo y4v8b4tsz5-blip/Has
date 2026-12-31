@@ -4,6 +4,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,14 +53,31 @@ class Database:
         self.directory = Path(os.getenv("DATA_DIR", default))
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.depth = 0
         self.conn = sqlite3.connect(self.directory / "bot.db", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         with self.lock, self.conn:
             self.conn.executescript(SCHEMA)
 
     def run(self, sql, *args):
-        with self.lock, self.conn:
-            return self.conn.execute(sql, args)
+        with self.lock:
+            if self.depth:
+                return self.conn.execute(sql, args)
+            with self.conn:
+                return self.conn.execute(sql, args)
+
+    @contextmanager
+    def transaction(self):
+        with self.lock:
+            self.depth += 1
+            try:
+                if self.depth > 1:
+                    yield
+                else:
+                    with self.conn:
+                        yield
+            finally:
+                self.depth -= 1
 
     def all(self, sql, *args):
         with self.lock:
