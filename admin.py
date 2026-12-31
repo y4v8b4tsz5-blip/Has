@@ -118,22 +118,6 @@ def admins(message):
     send(message, "👮 المشرفون:\n" + ("\n".join(f"{r['name']} — {r['id']}" for r in rows) or "لا يوجد."))
 
 
-@bot.message_handler(commands=["vip"])
-def vip(message):
-    if not owner_only(message):
-        return
-    words = argument(message).split()
-    reply = message.reply_to_message
-    if reply:
-        words.insert(0, str(reply.from_user.id))
-    if len(words) < 2 or not words[0].isdigit() or not words[1].isdigit():
-        send(message, "مثال: /vip 123456 30  (رقم العضو وعدد الأيام، 0 للإلغاء)")
-        return
-    target, days = int(words[0]), min(int(words[1]), 3650)
-    db.set_user(target, "vip_until", time.time() + days * 86400 if days else 0)
-    send(message, f"⭐️ اشتراك {target}: {days} يوم.")
-
-
 # --- الإحصائيات والسجل والبلاغات ---
 def stats_text():
     one = lambda sql, *a: db.one(sql, *a)[0] or 0
@@ -263,6 +247,9 @@ def panel_markup():
     markup.add(*[types.InlineKeyboardButton(label, callback_data=f"panel:{key}") for key, label in (
         ("stats", "📊 الإحصائيات"), ("reports", "🚨 البلاغات"), ("log", "📒 السجل"),
         ("maintenance", "🛠 الصيانة"), ("backup", "💾 نسخة احتياطية"))])
+    markup.add(*[types.InlineKeyboardButton(label, callback_data=f"own:{key}") for key, label in (
+        ("subscribers", "👥 المشتركون"), ("revenue", "💰 الأرباح"), ("payments", "🧾 المدفوعات"),
+        ("plans", "📦 الباقات والأسعار"), ("coupons", "🎟 الكوبونات"))])
     return markup
 
 

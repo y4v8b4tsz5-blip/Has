@@ -107,6 +107,9 @@ class Guard(BaseMiddleware):
         self.update_types = ["message", "callback_query"]
 
     def pre_process(self, update, data):
+        # إشعار الدفع يجب أن يُعالج دائمًا: المبلغ خُصم فعلًا
+        if getattr(update, "content_type", None) == "successful_payment":
+            return None
         user = update.from_user
         if user is None or user.is_bot:
             return CancelUpdate()

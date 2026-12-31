@@ -1,4 +1,3 @@
 pyTelegramBotAPI
 google-genai
 yt-dlp[default]
-pillow

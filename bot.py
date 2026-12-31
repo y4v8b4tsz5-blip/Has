@@ -13,6 +13,7 @@ from telebot import types
 import admin
 import ai
 import games
+import subs
 from core import OWNER_ID, argument, bot, db, is_group, log, send
 from db import today
 
@@ -22,8 +23,6 @@ HELP = """📖 الأوامر
 
 🪄 الذكاء الاصطناعي
 اكتب أي رسالة للمحادثة
-/image وصف — توليد صورة
-/design بوستر العنوان | الوصف — تصميم (شعار، بوستر، غلاف، ستوري، بطاقة)
 /summarize — تلخيص
 /translate English: النص — ترجمة
 /fix — تصحيح الأخطاء
@@ -38,7 +37,8 @@ HELP = """📖 الأوامر
 ⚙️ عام
 /menu القائمة · /settings الإعدادات
 /forget مسح ذاكرة المحادثة
-/plan اشتراكك · /report بلاغ
+/subscribe الاشتراكات · /plan اشتراكك
+/coupon كود خصم · /paysupport مشكلة دفع · /report بلاغ
 أرسل رابط فيديو لتحميله"""
 
 ADMIN_HELP = """
@@ -47,7 +47,7 @@ ADMIN_HELP = """
 /ban /unban · /mute دقائق · /unmute
 /log السجل · /daily on|off
 /stats · /close · /maintenance on|off
-للمالك: /panel · /addadmin · /deladmin · /admins · /vip · /backup"""
+للمالك: /panel · /addadmin · /deladmin · /admins · /backup"""
 
 
 def download_and_send_video(message):
@@ -97,8 +97,8 @@ def download_and_send_video(message):
 def menu_markup():
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(*[types.InlineKeyboardButton(label, callback_data=f"menu:{key}") for key, label in (
-        ("ai", "🪄 الذكاء الاصطناعي"), ("games", "🎮 الألعاب"), ("points", "⭐️ نقاطي"),
-        ("plan", "💎 اشتراكي"), ("help", "📖 كل الأوامر"))])
+        ("subscribe", "💎 الاشتراكات"), ("ai", "🪄 الذكاء الاصطناعي"), ("games", "🎮 الألعاب"), ("points", "⭐️ نقاطي"),
+        ("plan", "👤 اشتراكي"), ("help", "📖 كل الأوامر"))])
     return markup
 
 
@@ -108,7 +108,6 @@ def plan_text(user_id):
     until = f" حتى {datetime.fromtimestamp(record['vip_until'], timezone.utc):%Y-%m-%d}" if vip else ""
     return (f"💎 باقتك: {'VIP' + until if vip else 'المجانية'}\n"
             f"الرسائل اليوم: {db.used(user_id, 'text')}/{ai.limit_for(user_id, 'text')}\n"
-            f"الصور اليوم: {db.used(user_id, 'image')}/{ai.limit_for(user_id, 'image')}\n"
             f"رقمك (ID): {user_id}")
 
 
@@ -137,7 +136,7 @@ def menu_click(call):
     bot.answer_callback_query(call.id)
     key = call.data.split(":", 1)[1]
     texts = {
-        "ai": "اكتب أي رسالة، أو: /image /design /summarize /translate /fix /write /poem",
+        "ai": "اكتب أي رسالة، أو: /summarize /translate /fix /write /poem",
         "games": "/riddle /daily /wheel /challenge /top",
         "points": games.points_text(call.from_user.id),
         "plan": plan_text(call.from_user.id),
@@ -192,6 +191,7 @@ def on_text(message):
 
 # --- المهام المجدولة: المسابقة اليومية والنسخ الاحتياطي ---
 def run_scheduled(now):
+    subs.notify_expiring()
     if now.hour >= DAILY_HOUR_UTC and db.setting("daily_posted") != today():
         db.set_setting("daily_posted", today())
         games.post_daily()
@@ -216,13 +216,14 @@ def main():
     # إزالة الويب هوك القديم وبدء الاستماع المباشر
     bot.remove_webhook()
     bot.set_my_commands([types.BotCommand(c, d) for c, d in (
-        ("menu", "القائمة"), ("help", "كل الأوامر"), ("image", "توليد صورة"), ("design", "تصميم"), ("summarize", "تلخيص"),
+        ("menu", "القائمة"), ("help", "كل الأوامر"), ("subscribe", "الاشتراكات"), ("paysupport", "مشكلة في الدفع"), ("summarize", "تلخيص"),
         ("translate", "ترجمة"), ("fix", "تصحيح الأخطاء"), ("write", "كتابة نص"), ("poem", "قصيدة"),
         ("riddle", "لغز"), ("daily", "مسابقة اليوم"), ("wheel", "عجلة الحظ"), ("challenge", "تحدي عضو"),
         ("points", "نقاطي"), ("top", "المتصدرون"), ("plan", "اشتراكي"), ("settings", "الإعدادات"),
         ("report", "بلاغ"))])
     threading.Thread(target=scheduler, daemon=True).start()
-    bot.infinity_polling()
+    # بدون pre_checkout_query لا يكتمل أي دفع
+    bot.infinity_polling(allowed_updates=["message", "callback_query", "pre_checkout_query"])
 
 
 if __name__ == "__main__":
