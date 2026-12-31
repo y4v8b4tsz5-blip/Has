@@ -12,7 +12,7 @@ from core import OWNER_ID, argument, bot, db, is_group, is_owner, log, send
 
 DAY = 86400
 REMIND_BEFORE = 3 * DAY
-BENEFITS = "500 رسالة ذكاء اصطناعي يوميًا بدل 50"
+BENEFITS = "📥 50 تحميل يوميًا بدل 10\n🪄 500 رسالة ذكاء اصطناعي بدل 50"
 
 with db.lock, db.conn:
     first_run = not db.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'plans'").fetchone()
@@ -112,9 +112,9 @@ def show_plans(chat_id, user_id):
     markup = types.InlineKeyboardMarkup()
     for plan in db.all("SELECT * FROM plans WHERE active = 1 ORDER BY days"):
         markup.add(types.InlineKeyboardButton(
-            f"{plan['name']} — {price(plan, coupon)} ⭐️", callback_data=f"buy:{plan['id']}"))
+            f"💎 {plan['name']} — {price(plan, coupon)} ⭐️", callback_data=f"buy:{plan['id']}", style="success"))
     note = f"\n🎟 خصم {coupon['percent']}% مطبّق." if coupon else "\nعندك كود؟ /coupon الكود"
-    bot.send_message(chat_id, f"💎 باقات VIP\n{BENEFITS}{note}", reply_markup=markup)
+    bot.send_message(chat_id, f"💎 باقات VIP\n\n{BENEFITS}\n\nاختر الباقة وادفع بنجوم تيليجرام ⭐️{note}", reply_markup=markup)
 
 
 @bot.message_handler(commands=["subscribe"])
