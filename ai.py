@@ -4,6 +4,7 @@ import io
 import os
 import time
 
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from core import argument, bot, client, db, is_admin, log, send
@@ -131,8 +132,21 @@ def image(message):
             send(message, "لم يتم توليد صورة لهذا الوصف، جرّب وصفًا آخر.")
             return
         bot.send_photo(message.chat.id, io.BytesIO(data), reply_to_message_id=message.message_id)
+    except genai_errors.ClientError as error:
+        log.exception("image failed")
+        if error.code != 429:
+            send(message, "تعذر توليد الصورة، جرّب وصفًا آخر.")
+        elif "limit: 0" in str(error) and is_admin(message.from_user.id):
+            # الباقة المجانية لا تشمل أي حصة لنماذج الصور
+            send(message, "توليد الصور غير مشمول في الباقة المجانية لمفتاح Gemini. "
+                          "فعّل الفوترة: https://aistudio.google.com/api-keys")
+        elif "limit: 0" in str(error):
+            send(message, "توليد الصور غير متاح حاليًا.")
+        else:
+            send(message, "وصلنا حد Google للصور، جرّب لاحقًا.")
+        return
     except Exception:
         log.exception("image failed")
-        send(message, "تعذر توليد الصورة. تأكد أن مفتاح Gemini يدعم نماذج الصور.")
+        send(message, "تعذر توليد الصورة، حاول بعد قليل.")
         return
     db.count(message.from_user.id, "image")
