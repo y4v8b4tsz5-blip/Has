@@ -13,6 +13,7 @@ from telebot import types
 import admin
 import ai
 import games
+import media
 import subs
 from core import OWNER_ID, argument, bot, db, is_group, log, protect_logs, send
 from db import today
@@ -39,7 +40,11 @@ HELP = """📖 الأوامر
 /forget مسح ذاكرة المحادثة
 /subscribe الاشتراكات · /plan اشتراكك
 /coupon كود خصم · /paysupport مشكلة دفع · /report بلاغ
-أرسل رابط فيديو لتحميله"""
+
+📥 التحميل: أرسل الرابط فقط
+يوتيوب · تيك توك · إنستغرام · X · فيسبوك · سناب (سبوت لايت)
+بنترست · ريديت · لينكدإن · ساوندكلاود · تويتش · Kick · Likee · تلغرام وغيرها
+فيديو أو صور. المنشورات الخاصة، أو التي تطلب تسجيل دخول، ما تتحمّل"""
 
 ADMIN_HELP = """
 
@@ -72,17 +77,41 @@ def download_and_send_video(message):
         download_slots.release()
 
 
+UNSUPPORTED = ("هذا الرابط غير مدعوم. أرسل رابط منشور من يوتيوب أو تيك توك أو إنستغرام أو X أو فيسبوك "
+               "أو سناب سبوت لايت أو بنترست أو ريديت وغيرها (/help).")
+TOO_BIG = "المقطع أكبر من 49 ميجابايت، وهذا الحد المسموح للبوت في تيليغرام."
+
+
+def failure_text(error):
+    text = error.lower()
+    if "unsupported url" in text or "no suitable extractor" in text:
+        return UNSUPPORTED
+    if any(sign in text for sign in ("log in", "logged-in", "login", "sign in", "cookies", "authentication", "private")):
+        return "الموقع يطلب تسجيل دخول لعرض هذا المنشور (خاص أو مقيّد)، وما أقدر أحمّله."
+    return "تعذر التحميل. تأكد أن الرابط لمنشور عام فيه فيديو أو صور، وجرّب مرة ثانية."
+
+
+def send_photos(chat_id, images):
+    if len(images) == 1:
+        bot.send_photo(chat_id, images[0])
+    else:
+        bot.send_media_group(chat_id, [types.InputMediaPhoto(image) for image in images])
+
+
 def _download(message):
-    url_match = re.search(r"https?://\S+", message.text)
+    link = media.find_link(message.text)
+    url_match = re.search(re.escape(link) if link else r"https?://\S+", message.text)
     if not url_match:
         bot.reply_to(message, "لم يتم العثور على رابط صالح.")
         return
+    url = media.expand(url_match.group(0))
 
     with tempfile.TemporaryDirectory() as download_dir:
         ydl_options = {
-            "outtmpl": os.path.join(download_dir, "%(title).80s-%(id)s.%(ext)s"),
+            "outtmpl": os.path.join(download_dir, "%(autonumber)02d-%(id).80s.%(ext)s"),
             "format": "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b",
             "noplaylist": True,
+            "playlistend": media.MAX_PHOTOS,  # منشور فيه عدة مقاطع
             # عميل web_embedded يتجاوز طلب "Sign in to confirm you're not a bot"
             "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
             # بدون المستخرج العام: يمنع استخدام البوت لفتح عناوين داخلية أو مجهولة
@@ -93,30 +122,36 @@ def _download(message):
             "no_warnings": True,
         }
 
+        error = ""
         try:
-            with yt_dlp.YoutubeDL(ydl_options) as ydl:
-                ydl.extract_info(url_match.group(0), download=True)
-                downloaded_files = [
-                    path
-                    for path in Path(download_dir).iterdir()
-                    if path.is_file()
-                ]
+            try:
+                with yt_dlp.YoutubeDL(ydl_options) as ydl:
+                    ydl.extract_info(url, download=True)
+            except yt_dlp.utils.DownloadError as exc:
+                # لا نعرض نص الخطأ للمستخدم: قد يحتوي على التوكن
+                log.warning("video download failed: %s", exc)
+                error = str(exc)
 
-                if not downloaded_files:
-                    bot.reply_to(message, "تعذر تحميل المقطع، قد يكون أكبر من 49 ميجابايت.")
-                    return
+            files = sorted(p for p in Path(download_dir).iterdir()
+                           if p.is_file() and p.suffix not in (".part", ".ytdl"))
+            fits = [p for p in files if p.stat().st_size <= MAX_VIDEO]
+            for path in fits:
+                audio = path.suffix in (".mp3", ".m4a", ".opus", ".ogg")
+                with path.open("rb") as media_file:
+                    (bot.send_audio if audio else bot.send_video)(message.chat.id, media_file)
+            if fits:
+                return
 
-                video_path = max(downloaded_files, key=lambda path: path.stat().st_size)
-                if video_path.stat().st_size > MAX_VIDEO:
-                    bot.reply_to(message, "المقطع أكبر من الحد المسموح بإرساله عبر تيليغرام.")
-                    return
-
-                with video_path.open("rb") as video_file:
-                    bot.send_video(message.chat.id, video_file)
+            images = media.photos(url)
+            if images:
+                send_photos(message.chat.id, images)
+            elif files or (not error and media.is_social(url)):
+                bot.reply_to(message, TOO_BIG)
+            else:
+                bot.reply_to(message, failure_text(error))
         except Exception:
-            # لا نعرض نص الخطأ للمستخدم: قد يحتوي على التوكن
             log.exception("download failed")
-            bot.reply_to(message, "تعذر تحميل المقطع. المدعوم: يوتيوب وتيك توك وإنستغرام ومواقع الفيديو المعروفة.")
+            bot.reply_to(message, failure_text(""))
 
 
 # --- القائمة التفاعلية ---
@@ -139,7 +174,7 @@ def plan_text(user_id):
 
 WELCOME = """أهلًا 👋
 1️⃣ اكتب سؤالك مباشرة وأجاوبك
-2️⃣ أرسل رابط فيديو وأحمّله لك
+2️⃣ أرسل رابط من مواقع التواصل وأحمّل لك الفيديو أو الصور
 3️⃣ للمزيد من الحدود: 💎 الاشتراكات
 
 كل الأوامر: /help · مشكلة في الدفع: /paysupport"""
@@ -209,7 +244,8 @@ def on_text(message):
         return
     if games.check_answer(message):
         return
-    if text.startswith(("http://", "https://")):
+    # في الخاص: رابط تواصل وسط كلام (مشاركة من التطبيق) يُحمَّل أيضًا
+    if text.startswith(("http://", "https://")) or (not is_group(message.chat) and media.find_link(text)):
         download_and_send_video(message)
         return
     if is_group(message.chat):
